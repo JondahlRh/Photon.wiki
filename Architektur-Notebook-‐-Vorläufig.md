@@ -1,12 +1,14 @@
 # Architecture Notebook
 
-> **KI-Hinweis:** Grundlage dieses Architecture Notebooks ist ein gemeinsames Brainstorming des Teams. Darauf aufbauend wurde das Dokument mit Unterstützung von Claude (Anthropic) aufgebaut und ausformuliert.
+> **KI-Hinweis:** Grundlage dieses Architecture Notebooks ist ein gemeinsames Brainstorming des Teams. Darauf aufbauend wurde das Dokument mit Unterstützung von Claude (Anthropic) aufgebaut und ausformuliert. Der Abgleich mit dem Code zum Meilenstein Lifecycle Architecture (#207) wurde ebenfalls mit Unterstützung von Claude durchgeführt.
 
 ## 1. Zweck
 
 Dieses Dokument beschreibt die Philosophie, Entscheidungen, Einschränkungen, wesentlichen Elemente und übergreifenden Aspekte des Systems, die den Entwurf und die Implementierung des Raytracers „Photon“ prägen. Grundlage sind die Anforderungen der Projekteinführung und die Festlegungen des Teams im Wiki. Bei Widersprüchen haben die Anforderungen der Projekteinführung Vorrang.
 
 Das Dokument ist die Referenz für Reviews: Weicht Code davon ab, wird entweder der Code angepasst oder die Entscheidung hier bewusst geändert. Es wird wie die übrige technische Dokumentation im GitHub Wiki gepflegt.
+
+**Umsetzungsstand:** Das Dokument beschreibt die Zielarchitektur. Der Stand entspricht dem Meilenstein Lifecycle Architecture (Branch `dev`, Stand 24.11.2026). Klassen, die im Code noch nicht existieren, sind in den Diagrammen mit `<<geplant>>` und in den Klassenbeschreibungen (8.3) mit „(geplant)“ gekennzeichnet.
 
 ## 2. Architektonische Ziele
 
@@ -78,7 +80,7 @@ Die fünf logischen Schichten verteilen sich so: UI in `Photon.App`, Application
 
 ### 5.2 Strikte Entkopplung von der GUI
 
-**Entscheidung:** `Photon.Core` und `Photon.Application` referenzieren keine UI- oder Grafikbibliothek (Avalonia, OpenTK, SkiaSharp, WPF). Die CI prüft das bei jedem Pull Request. Wo die Application-Schicht plattformabhängige Dienste braucht (Dateidialoge, Bildexport), definiert sie Schnittstellen in `Photon.Application.Platform`, die `Photon.App` implementiert.
+**Entscheidung:** `Photon.Core` und `Photon.Application` referenzieren keine UI- oder Grafikbibliothek (Avalonia, OpenTK, SkiaSharp, WPF). Die CI prüft das bei jedem Pull Request. Wo plattformabhängige Dienste gebraucht werden, legen die unteren Schichten Schnittstellen fest, die `Photon.App` implementiert: `IImageExporter` liegt in `Photon.Core.Imaging`, weil er nur den `FrameBuffer` des Kerns braucht; Schnittstellen für Dienste der Oberfläche wie Dateidialoge kommen nach `Photon.Application.Platform`.
 
 **Begründung:** Erfüllt die Anforderung an GUI-freie Applikationsklassen, ermöglicht Tests ohne Oberfläche und erlaubt später eine andere Oberfläche, z. B. eine Kommandozeile, ohne Änderungen an Core und Application. Die Schnittstellen kehren die Abhängigkeit um: Die Application-Schicht legt fest, was sie braucht, die Oberfläche liefert es.
 
@@ -86,7 +88,7 @@ Die fünf logischen Schichten verteilen sich so: UI in `Photon.App`, Application
 
 **Entscheidung:** Die Oberfläche folgt dem Muster Model-View-ViewModel. Views (`Photon.App.Views`) enthalten nur Darstellung und leiten Eingaben per Data Binding und Commands an ViewModels (`Photon.Application.ViewModels`) weiter. Die ViewModels nutzen die Services, prüfen Eingaben und halten den Zustand der Oberfläche. Als Hilfsbibliothek dient CommunityToolkit.Mvvm (`ObservableObject`, `RelayCommand`), die keine UI-Abhängigkeit hat.
 
-Ausnahme ist die OpenGL-Vorschau: Das Zeichnen liegt im Code-Behind der `PreviewView`, die Logik (Kamera bewegen, Lichtquellen platzieren) im `PreviewViewModel`.
+Ausnahme ist die OpenGL-Vorschau: Das Zeichnen liegt im `ModelPreviewControl` und im `TriangleRenderer`, die Logik (Kamera bewegen, Lichtquellen platzieren) im `PreviewViewModel`.
 
 **Begründung:** Avalonia ist auf MVVM ausgelegt. Die Logik hinter Menüs und Dialogen wird testbar, und die Views bleiben dünn.
 
@@ -132,7 +134,7 @@ Jedes Dateiformat kennt genau eine Klasse. Lichtquellen und Kamera lassen sich z
 **Entscheidung:** Die Farbe an einem Trefferpunkt setzt sich so zusammen:
 
 ```
-I = Ia·Ka                                              Hintergrundstrahlung
+I = Ia·Kd                                              Hintergrundstrahlung
   + Summe über alle nicht verschatteten Lichtquellen:
         Il · (Kd·max(0, N·L) + Ks·max(0, R·V)^Ns)      Lambert + Phong
   + kr · I(Reflexionsstrahl)                            rekursiv
@@ -143,7 +145,10 @@ I = Ia·Ka                                              Hintergrundstrahlung
 - Die Brechung folgt dem Snelliusschen Brechungsgesetz; bei Totalreflexion wird nur reflektiert. Ob ein Strahl in ein Objekt eintritt oder es verlässt, ergibt sich aus dem Vorzeichen von N·D.
 - Die Rekursion endet bei der maximalen Tiefe aus `RenderSettings` oder wenn der Beitrag eines Strahls unter einer Schwelle liegt.
 - Phong-Shading: Die Normale am Trefferpunkt wird über baryzentrische Koordinaten aus den Eckpunktnormalen des Dreiecks interpoliert.
-- Die Koeffizienten stammen aus der MTL-Datei: `Ka`, `Kd`, `Ks`, `Ns` (Phong-Exponent), `d` (Deckkraft, Transparenz kt = 1 − d) und `Ni` (Brechungsindex). Wie der Reflexionsanteil kr aus MTL abgeleitet wird, ist noch offen (Kapitel 9).
+- Die Koeffizienten stammen aus der MTL-Datei: `Kd`, `Ks`, `Ns` (Phong-Exponent), `d` (Deckkraft, Transparenz kt = 1 − d) und `Ni` (Brechungsindex). Wie der Reflexionsanteil kr aus MTL abgeleitet wird, ist noch offen (Kapitel 9).
+- Die Hintergrundstrahlung wird mit `Kd` statt mit `Ka` gewichtet. `Ka` wird eingelesen, aber nicht verwendet: Blender schreibt für jedes Material `Ka 1 1 1`, wodurch alle Flächen denselben grauen Grundton bekämen und dunkle Farben verblassen würden.
+- Die Normale wird zur Seite des Betrachters gedreht, damit auch Rückseiten und Dreiecke mit umgekehrter Eckpunktreihenfolge beleuchtet werden.
+- *Stand LCA:* `PhongLighting` berechnet Hintergrundstrahlung, Lambert, Phong und Schattenstrahlen und begrenzt das Ergebnis auf [0, 1]. Die Rekursion für Reflexion und Brechung fehlt noch; mit ihr muss die Begrenzung an das Ende der Rekursion wandern.
 
 **Begründung:** Die Trennung von lokaler Beleuchtung (Strategy) und Rekursion hält beide Teile austauschbar und einzeln testbar. Reflexion und Brechung gehören zur Mindestanforderung und werden deshalb von Anfang an eingeplant, nicht erst als Erweiterung.
 
@@ -171,18 +176,19 @@ I = Ia·Ka                                              Hintergrundstrahlung
 - Der `ObjMtlImporter` liest Dateien zeilenweise als Stream. In OBJ-Dateien verarbeitet er `v`, `vn`, `f`, `g`, `o`, `mtllib` und `usemtl`, in MTL-Dateien `newmtl`, `Ka`, `Kd`, `Ks`, `Ns`, `d`, `Ni` und `illum`.
 - Nicht unterstützte Zeilen werden übersprungen, was ausdrücklich erlaubt ist, und je Schlüsselwort einmal als Warnung gemeldet.
 - `f`-Zeilen mit mehr als drei Eckpunkten werden fächerförmig in Dreiecke zerlegt. Unterstützt werden die Indexformen `v`, `v/vt`, `v//vn` und `v/vt/vn` sowie negative (relative) Indizes.
-- Fehlen Normalen (`vn`), berechnet der `ModelBuilder` Eckpunktnormalen aus den angrenzenden Dreiecken. Die Beispieldatei Teapot enthält keine Normalen.
+- Fehlen Normalen (`vn`), berechnet der `ModelBuilder` Eckpunktnormalen aus den angrenzenden Dreiecken, gewichtet nach Fläche und über Materialgrenzen hinweg, damit dort keine Kante sichtbar wird. Die Beispieldatei Teapot enthält keine Normalen.
+- Eine `vn`-Zeile mit Nullvektor führt nicht zum Abbruch, sondern zu einer Warnung. Der Importer registriert einen Platzhalter (`ModelBuilder.AddPlaceholderNormal`), damit die Indizes späterer Normalen gültig bleiben; Ecken, die darauf verweisen, erhalten die berechnete Eckpunktnormale.
 - Jeder Wechsel mit `usemtl` beginnt ein neues `Mesh`; ein `Mesh` hat genau ein `Material`.
 
 **Begründung:** Deckt die bereitgestellten Beispieldateien und gängige Exporte ab. Die Eckpunktnormalen sind Voraussetzung für Phong-Shading.
 
 ### 5.11 Bildanzeige und -export
 
-**Entscheidung:** Der Kern liefert nur den `FrameBuffer` mit linearen Farbwerten. Das `RenderWindow` zeigt ihn über ein `WriteableBitmap` von Avalonia an. Gespeichert wird über `IImageExporter`; die Implementierung `SkiaImageExporter` in `Photon.App` kodiert das Bild mit SkiaSharp als PNG oder JPEG. Vor der Umwandlung in 8 Bit pro Kanal werden die Farbwerte auf [0, 1] begrenzt.
+**Entscheidung:** Der Kern liefert nur den `FrameBuffer` mit linearen Farbwerten. Das `RenderWindow` zeigt ihn über ein `WriteableBitmap` von Avalonia an. Gespeichert wird über `IImageExporter` (in `Photon.Core.Imaging`); die Implementierung `SkiaImageExporter` in `Photon.App.Platform.Skia` kodiert das Bild mit SkiaSharp als PNG. Für Anzeige und Export rechnet der `SrgbConverter` die linearen Farbwerte in 8 Bit pro Kanal um: Er begrenzt sie auf [0, 1] und wendet die sRGB-Kodierung an, damit das Bild auf dem Bildschirm und in der Datei gleich hell erscheint. *Stand LCA:* JPEG ist noch nicht umgesetzt.
 
 `Photon.App` referenziert SkiaSharp ausdrücklich, und zwar in der Version, die Avalonia mitbringt (derzeit 3.119.4).
 
-**Begründung:** Für Anzeige und Speicherung dürfen die Funktionen der Grafikbibliothek genutzt werden, die Bildberechnung muss aber davon unabhängig bleiben. SkiaSharp ist für den Bildexport festgelegt und wird von Avalonia ohnehin verwendet; es kommt also keine weitere Bibliothek hinzu. Mit der Version von Avalonia gibt es keine zwei SkiaSharp-Versionen nebeneinander. Weitere Formate sind neue Implementierungen von `IImageExporter`.
+**Begründung:** Für Anzeige und Speicherung dürfen die Funktionen der Grafikbibliothek genutzt werden, die Bildberechnung muss aber davon unabhängig bleiben. SkiaSharp ist für den Bildexport festgelegt und wird von Avalonia ohnehin verwendet; es kommt also keine weitere Bibliothek hinzu. Mit der Version von Avalonia gibt es keine zwei SkiaSharp-Versionen nebeneinander. Weitere Formate erweitern `IImageExporter`, das bisher nur `ExportPngAsync` anbietet.
 
 ### 5.12 Gleitkomma-Robustheit
 
@@ -202,7 +208,8 @@ I = Ia·Ka                                              Hintergrundstrahlung
 
 - Als Beschleunigungsstruktur dient eine `Bvh` (Bounding Volume Hierarchy) hinter `IAccelerationStructure`. Ein Strahl testet nur Dreiecke in Boxen, die er schneidet; bei Schattenstrahlen endet die Suche beim ersten Treffer.
 - Die `Bvh` speichert ihre Knoten in einem flachen Array und verweist über Indizes auf die Primitive.
-- Ein `Mesh` speichert Eckpunkte und Normalen in gemeinsamen Arrays; ein `Triangle` verweist über drei Indizes darauf.
+- Ein `Mesh` speichert Eckpunkte und Normalen in gemeinsamen Arrays; ein `MeshTriangle` verweist über drei Indizes darauf.
+- `BruteForceAccelerationStructure` testet jedes Primitive einzeln. Sie dient als Referenz, um die Ergebnisse der `Bvh` in Tests zu prüfen und ihre Beschleunigung zu messen.
 
 **Begründung:** Die Zahl der Schnittpunktberechnungen soll sinken, ohne dass der Speicherverbrauch aus dem Blick gerät. Indizierte Speicherung vermeidet Kopien gemeinsamer Eckpunkte. Flache Arrays reduzieren die Zahl der Objekte, entlasten den Garbage Collector und verbessern die Cache-Nutzung.
 
@@ -211,7 +218,7 @@ I = Ia·Ka                                              Hintergrundstrahlung
 **Entscheidung:**
 
 - **Eingabedateien** (OBJ, MTL, Sicht- und Beleuchtungsdatei):
-  - Nicht behebbare Fehler (Datei fehlt, ungültige Zahl, Index außerhalb des gültigen Bereichs) führen zu einer `InputFileException` mit Dateiname und Zeile. Der Ladevorgang wird abgebrochen, der bisherige Stand bleibt erhalten.
+  - Nicht behebbare Fehler (Datei fehlt, ungültige Zahl, Index außerhalb des gültigen Bereichs) führen zu einer `InputFileException` mit Dateiname und Zeile (*Stand LCA:* der `ObjMtlImporter` wirft derzeit eine `FormatException`). Der Ladevorgang wird abgebrochen, der bisherige Stand bleibt erhalten.
   - Behebbare Probleme (unbekanntes Schlüsselwort, fehlende MTL-Datei, unbekanntes Material) werden als Warnungen gesammelt. Fehlende Materialien ersetzt ein Standardmaterial.
 - **Einstellungen:** Die ViewModels prüfen Eingaben wie Auflösung, Kameralage oder Lichtposition und zeigen Fehler direkt am Eingabefeld an (`INotifyDataErrorInfo`). Die Konstruktoren im Kern prüfen zusätzlich und werfen eine `ArgumentException`, z. B. bei einem `Ray` mit Nullvektor als Richtung oder einer `Camera` mit dem Projektionszentrum hinter der Bildebene.
 - **Rendering:** Eine Exception in einem Worker beendet den Job mit Status „Fehler“. Der `RenderService` protokolliert sie, die Oberfläche zeigt eine Meldung, die Anwendung läuft weiter.
@@ -221,7 +228,7 @@ I = Ia·Ka                                              Hintergrundstrahlung
 
 ### 5.15 Logging
 
-**Entscheidung:** `Photon.Core` und `Photon.Application` protokollieren über `ILogger` aus `Microsoft.Extensions.Logging.Abstractions`. Klassen, denen kein Logger übergeben wird, verwenden `NullLogger`, damit Tests nichts konfigurieren müssen. Wohin geschrieben wird, legt `Photon.App` beim Start fest. Nach jedem Rendervorgang werden Kennzahlen protokolliert: Auflösung, Anzahl der Dreiecke, Aufbauzeit der BVH, Renderdauer und Strahlen pro Sekunde. Innerhalb der Pixelschleife wird nicht geloggt.
+**Entscheidung:** `Photon.Core` und `Photon.Application` protokollieren über `ILogger` aus `Microsoft.Extensions.Logging.Abstractions`. Klassen, denen kein Logger übergeben wird, verwenden `NullLogger`, damit Tests nichts konfigurieren müssen. Wohin geschrieben wird, legt `Photon.App` beim Start fest: `LoggingSetup` schreibt auf die Konsole und über den `FileLoggerProvider` in eine Logdatei. Nach jedem Rendervorgang werden Kennzahlen protokolliert: Auflösung, Anzahl der Dreiecke, Aufbauzeit der BVH, Renderdauer und Strahlen pro Sekunde. Innerhalb der Pixelschleife wird nicht geloggt.
 
 **Begründung:** Abläufe, Fehler und Performance werden nachvollziehbar, ohne dass Core und Application von einer konkreten Logging-Bibliothek abhängen. Die Kennzahlen machen Performance-Änderungen zwischen Versionen messbar.
 
@@ -237,8 +244,8 @@ I = Ia·Ka                                              Hintergrundstrahlung
 | Neue Materialien und Beleuchtungsmodelle | `Material`, `ILightingModel` | Neue Materialeigenschaften, neue Klasse neben `PhongLighting` |
 | Andere Beschleunigungsstruktur (z. B. Octree, kd-Baum) | `IAccelerationStructure` | Neue Klasse neben `Bvh` |
 | Texturen | `Material`, `Mesh` | Texturkoordinaten (`vt`) im `Mesh`, Textur im `Material`, Anzeige auch in der Vorschau |
-| Weitere Bildformate | `IImageExporter` | Neue Implementierung in `Photon.App` |
-| Weitere Modellformate | `Photon.Core.IO` | Neue Importer-Klasse, die einen `ModelBuilder` befüllt |
+| Weitere Bildformate | `IImageExporter` | Neue Methode in `IImageExporter` und ihre Umsetzung in `SkiaImageExporter` (`Photon.App`) |
+| Weitere Modellformate | `Photon.Core.InputOutput` | Neue Importer-Klasse, die einen `ModelBuilder` befüllt |
 | Andere Oberfläche (z. B. Kommandozeile) | `Photon.Application` | Neues Projekt nutzt die Services direkt |
 
 Transparenz und Brechung sind kein Erweiterungspunkt, sondern von Anfang an Teil der Bildberechnung (5.7).
@@ -250,7 +257,7 @@ Transparenz und Brechung sind kein Erweiterungspunkt, sondern von Anfang an Teil
 **Entscheidung:**
 
 - Alle Klassen, Methoden, Eigenschaften und Felder erhalten XML-Kommentare, auch private.
-- Der Compiler prüft mit CS1591 nur öffentliche Elemente; kein Projekt unterdrückt diese Warnung. Alle übrigen Elemente prüft StyleCop.Analyzers in den Projekten unter `src/` mit den Regeln SA1600 bis SA1602 und den Optionen `documentPrivateElements` und `documentPrivateFields` in `stylecop.json`. Alle anderen StyleCop-Regeln sind abgeschaltet, weil CSharpier und die Namensregeln in `.editorconfig` Formatierung und Benennung schon abdecken.
+- Der Compiler prüft mit CS1591 nur öffentliche Elemente; kein Projekt unterdrückt diese Warnung. Alle übrigen Elemente prüft StyleCop.Analyzers in den Projekten unter `Software/Quellen/src/` mit den Regeln SA1600 bis SA1602 und den Optionen `documentPrivateElements` und `documentPrivateFields` in `stylecop.json`. Alle anderen StyleCop-Regeln sind abgeschaltet, weil CSharpier und die Namensregeln in `.editorconfig` Formatierung und Benennung schon abdecken.
 - C# kennt keine XML-Kommentare für Namespaces. Jeder Namespace erhält deshalb eine Datei `NamespaceDoc.cs` mit einer statischen Klasse `NamespaceDoc`, deren Kommentar den Namespace beschreibt (Konvention von Sandcastle).
 
 **Begründung:** Gefordert ist die Dokumentation aller Namensräume, Klassen, Attribute und Methoden. Eine Prüfung im Build verhindert, dass Lücken erst bei der Abgabe auffallen.
@@ -271,16 +278,16 @@ Der Entwurf folgt den GRASP-Prinzipien und setzt GoF-Muster an geeigneten Stelle
 | Low Coupling, High Cohesion | Drei Projekte und fünf Schichten mit klaren Abhängigkeitsregeln (Kapitel 7); der `RayTracer` kennt nur Interfaces. |
 | Polymorphism | `IRenderer`, `IPrimitive`, `ILightSource`, `ILightingModel`, `IAccelerationStructure`, `IImageExporter` |
 | Pure Fabrication | `Bvh`, `ObjMtlImporter`, `ViewFileHandler` und `RenderService` sind keine Begriffe der Fachdomäne, sondern technische Klassen für Kohäsion und Wiederverwendung. |
-| Indirection | Plattform-Schnittstellen zwischen Application und Avalonia; ViewModels zwischen Views und Services |
+| Indirection | Plattform-Schnittstellen (z. B. `IImageExporter`) zwischen den unteren Schichten und Avalonia bzw. SkiaSharp; ViewModels zwischen Views und Services |
 | Protected Variations | Interfaces an allen Erweiterungspunkten (5.16); das gemeinsame Sichtdateiformat ist in einer Klasse gekapselt (5.5). |
 
 ### 6.2 GoF-Muster
 
 | Muster | Einsatz |
 |---|---|
-| Strategy | `IRenderer` mit `RayTracer`, `ILightingModel` mit `PhongLighting`, `IAccelerationStructure` mit `Bvh` |
+| Strategy | `IRenderer` mit `RayTracer`, `ILightingModel` mit `PhongLighting`, `IAccelerationStructure` mit `Bvh` und `BruteForceAccelerationStructure` |
 | Builder | `ModelBuilder` baut das unveränderliche `Model` schrittweise auf und prüft es in `Build()` |
-| Adapter | `SkiaImageExporter` und `AvaloniaFileDialogService` passen SkiaSharp bzw. Avalonia an die Plattform-Schnittstellen an |
+| Adapter | `SkiaImageExporter` passt SkiaSharp an `IImageExporter` an; geplant: `AvaloniaFileDialogService` für die Dateidialoge von Avalonia |
 | Facade | `RenderService` und `SceneService` bieten den ViewModels eine einfache Schnittstelle zu Rendering und IO |
 | Command | Menüaktionen als `ICommand` (`RelayCommand`) in den ViewModels |
 | Observer | Data Binding über `INotifyPropertyChanged` zwischen ViewModels und Views; der `SceneService` meldet Änderungen der Szene |
@@ -292,7 +299,7 @@ Der Entwurf folgt den GRASP-Prinzipien und setzt GoF-Muster an geeigneten Stelle
 ```mermaid
 flowchart TD
     subgraph APP["Photon.App (Avalonia, OpenTK)"]
-        UI["UI<br/>Photon.App.Views, .Platform"]
+        UI["UI<br/>Photon.App.Views, .Imaging, .Logging, .Platform.OpenGL, .Platform.Skia"]
     end
 
     subgraph APPL["Photon.Application (ohne GUI)"]
@@ -301,7 +308,7 @@ flowchart TD
 
     subgraph CORE["Photon.Core (ohne GUI)"]
         REND["Rendering<br/>Photon.Core.Rendering"]
-        IO["IO<br/>Photon.Core.IO"]
+        IO["IO<br/>Photon.Core.InputOutput"]
         MODEL["Datenmodell<br/>Photon.Core.Scenes, .Imaging, .Mathematics"]
     end
 
@@ -316,11 +323,11 @@ flowchart TD
 
 | Schicht | Projekt | Namespaces | Zuständigkeit |
 |---|---|---|---|
-| UI | `Photon.App` | `Photon.App.Views`, `Photon.App.Platform` | Fenster, Menüs, OpenGL-Vorschau, Bildanzeige; Implementierungen der Plattform-Schnittstellen |
-| Application | `Photon.Application` | `Photon.Application.ViewModels`, `.Services`, `.Platform` | Zustand der Oberfläche, Ablaufsteuerung, Rendervorgänge, Schnittstellen zu Plattformdiensten |
-| Rendering | `Photon.Core` | `Photon.Core.Rendering` | Raytracing, Beleuchtungsmodelle, Beschleunigungsstrukturen |
-| IO | `Photon.Core` | `Photon.Core.IO` | Lesen und Schreiben von Modell-, Beleuchtungs- und Sichtdateien |
-| Datenmodell | `Photon.Core` | `Photon.Core.Scenes`, `.Imaging`, `.Mathematics` | Szene, Geometrie, Materialien, Licht, Kamera, Bildpuffer, mathematische Grundbausteine |
+| UI | `Photon.App` | `Photon.App.Views`, `.Imaging`, `.Logging`, `.Platform.OpenGL`, `.Platform.Skia` | Fenster, Menüs, OpenGL-Vorschau, Bildanzeige, Logging-Ausgabe; Implementierungen der Plattform-Schnittstellen |
+| Application | `Photon.Application` | `Photon.Application.ViewModels`, `.Services` (geplant), `.Platform` (geplant) | Zustand der Oberfläche, Ablaufsteuerung, Rendervorgänge, Schnittstellen zu Plattformdiensten |
+| Rendering | `Photon.Core` | `Photon.Core.Rendering` | Raytracing, Schattenstrahlen, Beleuchtungsmodelle, Beschleunigungsstrukturen |
+| IO | `Photon.Core` | `Photon.Core.InputOutput` | Lesen und Schreiben von Modell-, Beleuchtungs- und Sichtdateien |
+| Datenmodell | `Photon.Core` | `Photon.Core.Scenes`, `.Imaging`, `.Mathematics` | Szene, Geometrie, Materialien, Licht, Kamera, Bildpuffer, Farbumrechnung, Schnittstelle für den Bildexport, mathematische Grundbausteine |
 
 ### 7.2 Abhängigkeitsregeln
 
@@ -352,16 +359,25 @@ classDiagram
             <<interface>>
         }
         class Bvh
+        class BruteForceAccelerationStructure
+        class ShadowRays {
+            <<static>>
+        }
         class ILightingModel {
             <<interface>>
         }
         class PhongLighting
     }
 
-    namespace Core_IO {
+    namespace Core_InputOutput {
         class ObjMtlImporter
-        class LightingFileHandler
-        class ViewFileHandler
+        class ImportResult
+        class LightingFileHandler {
+            <<geplant>>
+        }
+        class ViewFileHandler {
+            <<geplant>>
+        }
     }
 
     namespace Core_Scenes {
@@ -369,7 +385,7 @@ classDiagram
         class Model
         class ModelBuilder
         class Mesh
-        class Triangle
+        class MeshTriangle
         class IPrimitive {
             <<interface>>
         }
@@ -380,16 +396,26 @@ classDiagram
             <<interface>>
         }
         class PointLight
+        class LightSample
         class Camera
     }
 
     namespace Core_Imaging {
         class FrameBuffer
+        class IImageExporter {
+            <<interface>>
+        }
+        class SrgbConverter {
+            <<static>>
+        }
     }
 
     namespace Core_Mathematics {
         class Ray
         class Aabb
+        class FloatComparison {
+            <<static>>
+        }
     }
 
     %% Rendering
@@ -400,13 +426,18 @@ classDiagram
     RayTracer ..> RenderSettings
     RayTracer ..> FrameBuffer : schreibt
     IAccelerationStructure <|.. Bvh
+    IAccelerationStructure <|.. BruteForceAccelerationStructure
     Bvh o-- IPrimitive
     ILightingModel <|.. PhongLighting
     PhongLighting ..> Lighting
-    PhongLighting ..> IAccelerationStructure : Schattenstrahlen
+    PhongLighting ..> ShadowRays
+    ShadowRays ..> IAccelerationStructure : Verdeckung prüfen
+    ShadowRays ..> LightSample
 
     %% IO
     ObjMtlImporter ..> ModelBuilder : befüllt
+    ObjMtlImporter ..> ImportResult : liefert
+    ImportResult --> Model
     LightingFileHandler ..> Lighting : liest und schreibt
     ViewFileHandler ..> Camera : liest und schreibt
 
@@ -417,15 +448,17 @@ classDiagram
     ModelBuilder ..> Model : erstellt
     Model *-- Mesh
     Model o-- IPrimitive
-    Mesh *-- Triangle
+    Mesh *-- MeshTriangle
     Mesh --> Material
-    IPrimitive <|.. Triangle
+    IPrimitive <|.. MeshTriangle
     IPrimitive ..> HitInfo : liefert
     IPrimitive ..> Aabb
     HitInfo --> Material
     Lighting *-- ILightSource
     ILightSource <|.. PointLight
+    ILightSource ..> LightSample : liefert
     Camera ..> Ray : erzeugt
+    IImageExporter ..> FrameBuffer : speichert
 ```
 
 ### 8.2 Klassensicht Photon.Application und Photon.App
@@ -434,58 +467,92 @@ classDiagram
 classDiagram
     namespace App_Views {
         class MainWindow
-        class PreviewView
-        class RenderWindow
+        class ModelPreviewControl
+        class RenderWindow {
+            <<geplant>>
+        }
+    }
+
+    namespace App_Imaging {
+        class FrameBufferBitmap {
+            <<static>>
+        }
     }
 
     namespace App_Platform {
         class SkiaImageExporter
-        class AvaloniaFileDialogService
+        class AvaloniaFileDialogService {
+            <<geplant>>
+        }
+        class TriangleRenderer
+        class AvaloniaGlBinding
     }
 
     namespace Application_ViewModels {
-        class MainViewModel
-        class PreviewViewModel
-        class RenderViewModel
+        class MainWindowViewModel
+        class LightViewModel
+        class PreviewViewModel {
+            <<geplant>>
+        }
+        class RenderViewModel {
+            <<geplant>>
+        }
     }
 
     namespace Application_Services {
-        class SceneService
-        class RenderService
-        class RenderJob
+        class SceneService {
+            <<geplant>>
+        }
+        class RenderService {
+            <<geplant>>
+        }
+        class RenderJob {
+            <<geplant>>
+        }
     }
 
     namespace Application_Platform {
-        class IImageExporter {
-            <<interface>>
-        }
         class IFileDialogService {
-            <<interface>>
+            <<geplant interface>>
         }
     }
 
     namespace Core_Auszug {
         class Scene
+        class Model
+        class PointLight
         class IRenderer {
             <<interface>>
         }
         class FrameBuffer
+        class IImageExporter {
+            <<interface>>
+        }
+        class SrgbConverter
         class ObjMtlImporter
         class LightingFileHandler
         class ViewFileHandler
     }
 
     %% Views und ViewModels
-    MainWindow *-- PreviewView
-    MainWindow ..> MainViewModel : bindet
-    PreviewView ..> PreviewViewModel : bindet
+    MainWindow *-- ModelPreviewControl
+    MainWindow ..> MainWindowViewModel : bindet
+    ModelPreviewControl --> TriangleRenderer : zeichnet mit
+    TriangleRenderer ..> Model : liest Meshes
+    TriangleRenderer ..> AvaloniaGlBinding
+    ModelPreviewControl ..> PreviewViewModel : bindet
     RenderWindow ..> RenderViewModel : bindet
-    RenderWindow ..> FrameBuffer : zeigt fertige Zeilen
+    RenderWindow ..> FrameBufferBitmap
+    FrameBufferBitmap ..> FrameBuffer : liest fertige Zeilen
+    FrameBufferBitmap ..> SrgbConverter
 
-    MainViewModel --> SceneService
-    MainViewModel --> RenderService
-    MainViewModel --> IFileDialogService
-    MainViewModel ..> RenderViewModel : erzeugt
+    MainWindowViewModel --> SceneService
+    MainWindowViewModel --> RenderService
+    MainWindowViewModel --> IFileDialogService
+    MainWindowViewModel --> IImageExporter : PNG speichern
+    MainWindowViewModel *-- LightViewModel
+    LightViewModel ..> PointLight : erzeugt
+    MainWindowViewModel ..> RenderViewModel : erzeugt
     PreviewViewModel --> SceneService
     RenderViewModel --> RenderJob
     RenderViewModel --> IImageExporter
@@ -503,59 +570,75 @@ classDiagram
 
     %% Plattform
     IImageExporter <|.. SkiaImageExporter
+    SkiaImageExporter ..> SrgbConverter
     IFileDialogService <|.. AvaloniaFileDialogService
 ```
+
+**Übergangsstand:** Solange die Services noch nicht existieren, ruft das `MainWindowViewModel` den `ObjMtlImporter` und den `RayTracer` direkt auf. Kamera und Lichtquelle steuert ebenfalls noch das `MainWindowViewModel` (zusammen mit dem `LightViewModel`) statt eines eigenen `PreviewViewModel`. Das `MainWindow` öffnet die Dateidialoge zum Laden und Speichern selbst über den `StorageProvider` von Avalonia und erzeugt den `SkiaImageExporter` beim Start. Mit `SceneService`, `RenderService`, `PreviewViewModel` und `IFileDialogService` wandern diese Aufgaben an die im Diagramm gezeigten Stellen.
 
 ### 8.3 Klassenbeschreibungen
 
 **Photon.App**
 
 - **MainWindow:** Hauptfenster mit Menü (Modell, Beleuchtung und Sicht laden oder speichern, Auflösung wählen, Rendern) und eingebetteter Vorschau. Öffnet für jedes neue `RenderViewModel` ein `RenderWindow`.
-- **PreviewView:** Vorschau mit OpenGL 3.3 (Core Profile, eigene Shader) über OpenTK. Zeichnet das Modell und die Lichtquellen als Symbole, standardmäßig durch die Render-Kamera; optional in einer freien Beobachteransicht, in der auch die Kamera als Sichtpyramide zu sehen ist. Maus- und Tastatureingaben gehen an das `PreviewViewModel`.
-- **RenderWindow:** Zeigt einen Rendervorgang: das Bild mit allen fertigen Zeilen, den Fortschritt sowie Schaltflächen zum Abbrechen und Speichern.
-- **SkiaImageExporter:** Implementiert `IImageExporter` und kodiert einen `FrameBuffer` mit SkiaSharp als PNG oder JPEG.
-- **AvaloniaFileDialogService:** Implementiert `IFileDialogService` mit den Standard-Dateidialogen von Avalonia.
+- **ModelPreviewControl:** Avalonia-Control für die Vorschau mit OpenGL 3.3 (Core Profile, eigene Shader) über OpenTK. Zeichnet das Modell und die Lichtquellen als Symbole, standardmäßig durch die Render-Kamera; optional in einer freien Beobachteransicht, in der auch die Kamera als Sichtpyramide zu sehen ist. Maus- und Tastatureingaben gehen an das `PreviewViewModel`.
+- **TriangleRenderer:** Lädt die Meshes eines `Model` mit ihren Materialfarben in OpenGL-Puffer und zeichnet sie für das `ModelPreviewControl`.
+- **AvaloniaGlBinding:** Stellt OpenTK die OpenGL-Funktionen aus dem OpenGL-Kontext von Avalonia bereit.
+- **FrameBufferBitmap:** Wandelt einen `FrameBuffer` über den `SrgbConverter` in ein `WriteableBitmap` von Avalonia um, damit das Bild angezeigt werden kann.
+- **LoggingSetup und FileLoggerProvider:** Legen beim Start fest, wohin protokolliert wird (Konsole und Logdatei). Der `FileLoggerProvider` schreibt thread-sicher in die Logdatei.
+- **RenderWindow** (geplant): Zeigt einen Rendervorgang: das Bild mit allen fertigen Zeilen, den Fortschritt sowie Schaltflächen zum Abbrechen und Speichern.
+- **SkiaImageExporter:** Implementiert `IImageExporter` und kodiert einen `FrameBuffer` mit SkiaSharp als PNG (Farbwerte über den `SrgbConverter`).
+- **AvaloniaFileDialogService** (geplant): Implementiert `IFileDialogService` mit den Standard-Dateidialogen von Avalonia.
 
 **Photon.Application**
 
-- **MainViewModel:** Stellt die Menüaktionen als Commands bereit, prüft Eingaben wie die Auflösung und startet Rendervorgänge.
-- **PreviewViewModel:** Setzt Kamerabewegungen und das Platzieren von Lichtquellen in neue `Camera`- bzw. `Lighting`-Instanzen um.
-- **RenderViewModel:** Gehört zu genau einem `RenderJob`. Liest alle 100 ms Fortschritt und neue Zeilen, bietet Abbrechen und Speichern an.
-- **SceneService:** Hält die aktuelle `Scene`, lädt und speichert Modell, Beleuchtung und Sicht über die IO-Schicht und meldet Änderungen.
-- **RenderService:** Erzeugt `RenderJob`s aus dem aktuellen Stand, baut die `Bvh` einmal pro Modell auf, startet den `IRenderer` im Hintergrund und protokolliert die Kennzahlen.
-- **RenderJob:** Ein Rendervorgang mit seiner `Scene`, seinen `RenderSettings`, seinem `FrameBuffer`, seiner `CancellationTokenSource`, seinem Status und seinen Kennzahlen.
-- **IImageExporter, IFileDialogService:** Schnittstellen zu plattformabhängigen Diensten, die `Photon.App` implementiert.
+- **MainWindowViewModel:** Stellt die Menüaktionen als Commands bereit, prüft Eingaben wie die Auflösung und startet Rendervorgänge. Hält derzeit auch die Kamera (frei drehen und zurücksetzen) und die Lichtquelle (hinzufügen, entfernen) und speichert das Bild über `IImageExporter` (siehe Übergangsstand in 8.2).
+- **LightViewModel:** Eingabewerte für eine punktförmige Lichtquelle (Position, Intensität). Prüft sie und erzeugt daraus ein unveränderliches `PointLight`.
+- **PreviewViewModel** (geplant): Setzt Kamerabewegungen und das Platzieren von Lichtquellen in neue `Camera`- bzw. `Lighting`-Instanzen um.
+- **RenderViewModel** (geplant): Gehört zu genau einem `RenderJob`. Liest alle 100 ms Fortschritt und neue Zeilen, bietet Abbrechen und Speichern an.
+- **SceneService** (geplant): Hält die aktuelle `Scene`, lädt und speichert Modell, Beleuchtung und Sicht über die IO-Schicht und meldet Änderungen.
+- **RenderService** (geplant): Erzeugt `RenderJob`s aus dem aktuellen Stand, baut die `Bvh` einmal pro Modell auf, startet den `IRenderer` im Hintergrund und protokolliert die Kennzahlen.
+- **RenderJob** (geplant): Ein Rendervorgang mit seiner `Scene`, seinen `RenderSettings`, seinem `FrameBuffer`, seiner `CancellationTokenSource`, seinem Status und seinen Kennzahlen.
+- **IFileDialogService** (geplant): Schnittstelle für Dateidialoge, die `Photon.App` implementiert.
 
 **Photon.Core.Rendering**
 
 - **IRenderer:** Schnittstelle für Rendering-Verfahren. Der `RayTracer` ist die erste Umsetzung; spätere Verfahren wie ein GPU-Renderer setzen dasselbe Interface um.
-- **RayTracer:** Der Kernalgorithmus. Erzeugt für jedes Pixel über die `Camera` einen Primärstrahl, sucht den nächsten Treffer in der `IAccelerationStructure`, lässt den lokalen Anteil vom `ILightingModel` berechnen und verfolgt Reflexions- und Brechungsstrahlen rekursiv. Schreibt die Ergebnisse zeilenweise in den `FrameBuffer`.
+- **RayTracer:** Der Kernalgorithmus. Erzeugt für jedes Pixel über die `Camera` einen Primärstrahl, sucht den nächsten Treffer in der `IAccelerationStructure`, lässt den lokalen Anteil vom `ILightingModel` berechnen und verfolgt Reflexions- und Brechungsstrahlen rekursiv. Schreibt die Ergebnisse zeilenweise in den `FrameBuffer`. *Stand LCA:* Primärstrahlen, Trefferberechnung über die `Bvh` und lokale Beleuchtung über `PhongLighting` sind umgesetzt; Rekursion für Reflexion und Brechung sowie `Parallel.For` folgen.
 - **RenderSettings:** Maximale Rekursionstiefe, Schwelle für den Abbruch der Rekursion, Hintergrundfarbe für Strahlen ohne Treffer.
 - **IAccelerationStructure und Bvh:** Finden den nächsten Treffer eines Strahls bzw. prüfen, ob ein Schattenstrahl verdeckt ist, ohne jedes Primitive einzeln zu testen. Große leere Bereiche werden dabei sofort übersprungen.
-- **ILightingModel und PhongLighting:** Berechnen die Farbe am Trefferpunkt aus Hintergrundstrahlung, diffuser und spiegelnder Reflexion aller nicht verschatteten Lichtquellen.
+- **BruteForceAccelerationStructure:** Testet jedes Primitive einzeln. Referenz für Tests und Performance-Vergleiche mit der `Bvh`.
+- **ShadowRays:** Prüft mit einem Schattenstrahl, ob eine Lichtquelle einen Trefferpunkt erreicht. Der Strahl startet entlang der geometrischen Normalen versetzt, auf der Seite der Lichtquelle (siehe 5.12).
+- **ILightingModel und PhongLighting:** Berechnen die Farbe am Trefferpunkt aus Hintergrundstrahlung, diffuser und spiegelnder Reflexion aller nicht verschatteten Lichtquellen (siehe 5.7). Der `RayTracer` erhält das Beleuchtungsmodell im Konstruktor; ohne Angabe verwendet er `PhongLighting`.
 
-**Photon.Core.IO**
+**Photon.Core.InputOutput**
 
 - **ObjMtlImporter:** Liest OBJ- und MTL-Dateien zeilenweise, befüllt einen `ModelBuilder` und sammelt Warnungen.
-- **LightingFileHandler:** Liest und schreibt die Beleuchtungsdatei.
-- **ViewFileHandler:** Liest und schreibt die Sichtdatei im gemeinsamen Format aller Gruppen. Einzige Klasse, die dieses Format kennt.
+- **ImportResult:** Ergebnis eines Imports: das `Model` und die Warnungen zu behebbaren Problemen.
+- **LightingFileHandler** (geplant): Liest und schreibt die Beleuchtungsdatei.
+- **ViewFileHandler** (geplant): Liest und schreibt die Sichtdatei im gemeinsamen Format aller Gruppen. Einzige Klasse, die dieses Format kennt.
 
 **Datenmodell (Photon.Core.Scenes, .Imaging, .Mathematics)**
 
 - **Scene:** Unveränderlicher Stand aus `Model`, `Lighting` und `Camera`, mit dem gerendert wird.
-- **Model und ModelBuilder:** Das `Model` enthält die Meshes und als flache Liste alle trefferbaren Primitive (die Dreiecke aller Meshes und später eigenständige Primitive wie Kugeln). Der `ModelBuilder` sammelt die Daten beim Import, berechnet fehlende Eckpunktnormalen und erzeugt mit `Build()` das unveränderliche `Model`.
-- **Mesh und Triangle:** Ein `Mesh` hat gemeinsame Arrays für Eckpunkte und Normalen und genau ein `Material`. Ein `Triangle` verweist über drei Indizes auf seine Eckpunkte und interpoliert die Normale am Trefferpunkt.
+- **Model und ModelBuilder:** Das `Model` enthält die Meshes und als flache Liste alle trefferbaren Primitive (die Dreiecke aller Meshes und später eigenständige Primitive wie Kugeln). Der `ModelBuilder` sammelt die Daten beim Import, berechnet fehlende Eckpunktnormalen (auch für Platzhalter-Normalen, siehe 5.10) und erzeugt mit `Build()` das unveränderliche `Model`. Eine Fläche übergibt der Importer als Liste von `FaceCorner`s (Index des Eckpunkts und optional der Normalen).
+- **Mesh und MeshTriangle:** Ein `Mesh` hat gemeinsame Arrays für Eckpunkte und Normalen und genau ein `Material`. Ein `MeshTriangle` verweist über drei Indizes auf seine Eckpunkte und interpoliert die Normale am Trefferpunkt.
 - **IPrimitive:** Gemeinsame Schnittstelle für alles, was ein Strahl treffen kann. Liefert eine Bounding Box (`Aabb`) und den Schnittpunkt mit einem Strahl (`HitInfo`).
 - **Material:** Koeffizienten aus der MTL-Datei: `Ka`, `Kd`, `Ks`, `Ns`, Transparenz und Brechungsindex sowie der Reflexionsanteil.
 - **HitInfo:** Ergebnis eines Treffers: Abstand, Trefferpunkt, geometrische Normale, interpolierte Normale und Material.
 - **Lighting, ILightSource und PointLight:** `Lighting` enthält die Hintergrundstrahlung und die Lichtquellen. `PointLight` ist eine punktförmige Lichtquelle mit Position und Intensität.
+- **LightSample:** Das Licht, das von einer Lichtquelle an einem Punkt ankommt: Richtung, Abstand und Intensität. Wird von `ILightSource.Illuminate` geliefert.
 - **Camera:** Sichtdefinition (siehe 5.4). Erzeugt die Primärstrahlen.
 - **FrameBuffer:** Bildpuffer mit einem linearen Farbwert pro Pixel und einer Markierung pro fertiger Zeile.
-- **Ray, Aabb, FloatComparison:** Mathematische Grundbausteine: Strahl, achsenparallele Bounding Box und Gleitkommavergleich mit Toleranz.
+- **IImageExporter:** Schnittstelle zum Speichern eines `FrameBuffer` als Bilddatei (bisher PNG). Liegt im Kern, damit ViewModels ohne GUI-Bibliothek speichern können; die Umsetzung liefert `Photon.App`.
+- **SrgbConverter:** Rechnet einen linearen Farbwert in einen 8-Bit-sRGB-Wert um. Wird von Anzeige und Export gemeinsam verwendet.
+- **Ray, Aabb, FloatComparison, VectorMath:** Mathematische Grundbausteine: Strahl, achsenparallele Bounding Box, Gleitkommavergleich mit Toleranz und Prüfungen für Vektoren (z. B. endlich, nahezu null).
 
 ### 8.4 Prozesssicht: Rendern
 
 Der Anwender startet das Rendering über das Menü. Der `RenderService` legt einen `RenderJob` an und führt den `RayTracer` im Hintergrund aus. Parallel dazu zeigt das `RenderWindow` fertige Zeilen an. Der Anwender kann jederzeit abbrechen.
+
+*Stand LCA:* Dieser Ablauf ist die Zielarchitektur für „Rendern im Hintergrund“ (#202). Im Moment startet das `MainWindowViewModel` den `RayTracer` selbst mit `Task.Run`, ohne Abbruchmöglichkeit, und der `RayTracer` baut die `Bvh` bei jedem Aufruf neu auf.
 
 ```mermaid
 sequenceDiagram
@@ -612,11 +695,13 @@ sequenceDiagram
 
 Der Import läuft im Hintergrund, damit große Modelle die Oberfläche nicht blockieren. Das neue Modell ersetzt das alte erst, wenn der Import erfolgreich war. Beleuchtungs- und Sichtdateien werden nach demselben Muster geladen.
 
+*Stand LCA:* Solange es den `SceneService` noch nicht gibt, ruft das `MainWindowViewModel` den `ObjMtlImporter` direkt mit `Task.Run` auf.
+
 ```mermaid
 sequenceDiagram
     actor User as Anwender
     participant V as MainWindow (UI-Thread)
-    participant VM as MainViewModel
+    participant VM as MainWindowViewModel
     participant SS as SceneService
     participant IMP as ObjMtlImporter
     participant MB as ModelBuilder
@@ -625,18 +710,18 @@ sequenceDiagram
     V->>VM: LoadModelCommand
     VM->>VM: Datei über IFileDialogService wählen
     VM->>SS: LoadModelAsync(Pfad)
-    SS->>MB: neuen ModelBuilder anlegen
-    SS-)IMP: Task.Run(Import(Pfad, ModelBuilder))
+    SS-)IMP: Task.Run(Load(Pfad))
+    IMP->>MB: neuen ModelBuilder anlegen
 
     loop jede Zeile der OBJ-Datei
         IMP->>IMP: Zeile parsen und prüfen, Unbekanntes überspringen
-        IMP->>MB: Eckpunkte, Dreiecke, Materialien hinzufügen
+        IMP->>MB: Eckpunkte, Flächen (FaceCorner), Materialien hinzufügen
     end
 
     alt Import erfolgreich
-        IMP-->>SS: Warnungen
-        SS->>MB: Build()
-        MB-->>SS: Model (unveränderlich, Eckpunktnormalen berechnet)
+        IMP->>MB: Build()
+        MB-->>IMP: Model (unveränderlich, Eckpunktnormalen berechnet)
+        IMP-->>SS: ImportResult (Model, Warnungen)
         SS->>SS: Warnungen protokollieren, Modell in der Szene ersetzen
         SS-->>VM: neue Szene, Warnungen
         VM-->>V: Vorschau aktualisieren, Warnungen anzeigen
@@ -650,15 +735,18 @@ sequenceDiagram
 
 ### 8.6 Implementierungs- und Verteilungssicht
 
+Der Quellcode liegt nach der vorgegebenen Repository-Struktur unter `Software/Quellen/` (Projekte in `src/`, Tests in `tests/`).
+
 | Projekt | Inhalt | Abhängigkeiten |
 |---|---|---|
-| `src/Photon.Core` | Datenmodell, Rendering, IO | nur .NET und `Microsoft.Extensions.Logging.Abstractions` |
-| `src/Photon.Application` | ViewModels, Services, Plattform-Schnittstellen | `Photon.Core`, CommunityToolkit.Mvvm, `Microsoft.Extensions.Logging.Abstractions` |
-| `src/Photon.App` | Views, OpenGL-Vorschau, Plattform-Implementierungen, Programmstart | `Photon.Application`, `Photon.Core`, Avalonia, OpenTK, SkiaSharp |
-| `tests/Photon.Core.Tests` | Unit-Tests des Kerns; die Ordner spiegeln die Namespaces | `Photon.Core`, xUnit |
-| `tests/Photon.Application.Tests` | Unit-Tests der ViewModels und Services ohne GUI | `Photon.Application`, xUnit |
+| `Software/Quellen/src/Photon.Core` | Datenmodell, Rendering, IO | nur .NET und `Microsoft.Extensions.Logging.Abstractions` |
+| `Software/Quellen/src/Photon.Application` | ViewModels, Services, Plattform-Schnittstellen | `Photon.Core`, CommunityToolkit.Mvvm, `Microsoft.Extensions.Logging.Abstractions` |
+| `Software/Quellen/src/Photon.App` | Views, OpenGL-Vorschau, Bildanzeige, Logging-Ausgabe, Plattform-Implementierungen, Programmstart | `Photon.Application`, `Photon.Core`, Avalonia, OpenTK, SkiaSharp, `Microsoft.Extensions.Logging` (mit Konsolenausgabe) |
+| `Software/Quellen/tests/Photon.Core.Tests` | Unit-Tests des Kerns; die Ordner spiegeln die Namespaces | `Photon.Core`, xUnit |
+| `Software/Quellen/tests/Photon.Application.Tests` | Unit-Tests der ViewModels und Services ohne GUI | `Photon.Application`, xUnit |
+| `Software/Quellen/tests/Photon.App.Tests` | Tests der Oberfläche ohne Fenster (z. B. Bildumwandlung) | `Photon.App`, xUnit, Avalonia.Headless |
 
-Die Projekte unter `src/` binden zusätzlich StyleCop.Analyzers als Analyse-Werkzeug ein (5.17).
+Die Projekte unter `Software/Quellen/src/` binden zusätzlich StyleCop.Analyzers als Analyse-Werkzeug ein (5.17).
 
 Ausgeliefert wird `Photon.App` als self-contained Single-File-Anwendung pro Plattform; beim Anwender ist keine .NET-Installation nötig. Unterstützt werden Windows, Linux und macOS, Pflicht für die Abgabe ist `win-x64`. Der Release-Workflow baut derzeit `win-x64` und `linux-x64`; `osx-arm64` ist vorbereitet, aber deaktiviert.
 
@@ -668,12 +756,10 @@ Ausgeliefert wird `Photon.App` als self-contained Single-File-Anwendung pro Plat
 
 | Thema | Offene Frage |
 |---|---|
-| Repo-Struktur | Das Planungs-Excelsheet gibt eine Repository-Struktur vor. Mit `src/` und `tests/` abgleichen und das Repo bei Bedarf anpassen. |
 | Sichtdateiformat | Mit allen Gruppen abstimmen. Dabei klären, ob auch Lichtquellen in das gemeinsame Format gehören. |
 | Beleuchtungsdatei | Format festlegen, falls sie nicht Teil des gemeinsamen Formats wird (z. B. JSON). |
-| MTL-Abbildung | Aus welchen MTL-Werten ergibt sich der Reflexionsanteil kr (z. B. `Ks` bei `illum` ≥ 3)? Wie wird `Ns = 0` behandelt? Die Beispieldatei Teapot enthält diesen Wert; als Phong-Exponent würde er die ganze Fläche mit Glanzlicht überziehen. |
+| MTL-Abbildung | Aus welchen MTL-Werten ergibt sich der Reflexionsanteil kr (z. B. `Ks` bei `illum` ≥ 3)? Wie wird `Ns = 0` behandelt? (Entschieden ist bereits: Hintergrundstrahlung mit `Kd` statt `Ka`, siehe 5.7.) Die Beispieldatei Teapot enthält diesen Wert; als Phong-Exponent würde er die ganze Fläche mit Glanzlicht überziehen. |
 | Harte Kanten | Smoothing Groups (`s`) auswerten oder alle Kanten glätten? |
-| Pakete | `Microsoft.Extensions.Logging.Abstractions`, CommunityToolkit.Mvvm und StyleCop.Analyzers im Team freigeben (`CONTRIBUTING.md`) und den Ausgabekanal für das Logging wählen. |
 | Performance-Ziel | Referenzszene, Auflösung und Referenzrechner für das Ziel „etwa eine Minute“ festlegen. |
 | macOS | Die CI läuft bisher nur unter Linux, und der Release-Build für `osx-arm64` ist deaktiviert (macOS-Runner kosten auf privaten Repos die zehnfachen Minuten). OpenGL 3.3 ist unter macOS verfügbar, gilt dort aber als veraltet. Das OpenGL-Control in Avalonia früh auf macOS testen und klären, ob der Release-Build aktiviert oder macOS vor jedem Release manuell getestet wird. |
 | Namespace-Regeln | Die Regeln aus 7.2 innerhalb von `Photon.Core` automatisch prüfen (z. B. mit einem ArchUnitNET-Test) oder weiter nur im Review? |
