@@ -1,6 +1,6 @@
 # Architecture Notebook
 
-> **KI-Hinweis:** Grundlage dieses Architecture Notebooks ist ein gemeinsames Brainstorming des Teams. Darauf aufbauend wurde das Dokument mit Unterstützung von Claude (Anthropic) aufgebaut und ausformuliert. Der Abgleich mit dem Code zum Meilenstein Lifecycle Architecture (#207) wurde ebenfalls mit Unterstützung von Claude durchgeführt.
+> **KI-Hinweis:** Grundlage dieses Architecture Notebooks ist ein gemeinsames Brainstorming des Teams. Darauf aufbauend wurde das Dokument mit Unterstützung von Claude (Anthropic) aufgebaut und ausformuliert. 
 
 ## 1. Zweck
 
