@@ -1,6 +1,6 @@
 # Architecture Notebook
 
-> **KI-Hinweis:** Grundlage dieses Architecture Notebooks ist ein gemeinsames Brainstorming des Teams. Darauf aufbauend wurde das Dokument mit Unterstützung von Claude (Anthropic) aufgebaut und ausformuliert. Auch die Abgleiche mit dem Code (Stand LCA und Stand 21.12.2026) wurden mit Claude erstellt.
+> **KI-Hinweis:** Grundlage dieses Architecture Notebooks ist ein gemeinsames Brainstorming des Teams. Darauf aufbauend wurde das Dokument mit Unterstützung von Claude (Anthropic) aufgebaut und ausformuliert. 
 
 ## 1. Zweck
 
